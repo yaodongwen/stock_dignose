@@ -1,0 +1,1 @@
+pip install pandas requests pandas_ta matplotlib mplfinance tabulate rich akshare
