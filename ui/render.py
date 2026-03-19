@@ -6,6 +6,7 @@ import os
 import matplotlib.pyplot as plt
 import mplfinance as mpf
 import pandas as pd
+from matplotlib import font_manager
 from rich import box
 from rich.console import Console
 from rich.panel import Panel
@@ -26,13 +27,41 @@ from utils.helpers import find_col, format_number
 
 console = Console()
 
-plt.rcParams["font.sans-serif"] = [
-    "Arial Unicode MS",
-    "SimHei",
-    "Microsoft YaHei",
-    "Heiti TC",
-    "DejaVu Sans",
-]
+_FONT_CONFIGURED = False
+
+
+def _configure_chinese_font() -> None:
+    global _FONT_CONFIGURED
+    if _FONT_CONFIGURED:
+        return
+
+    candidates = [
+        "PingFang SC",
+        "Hiragino Sans GB",
+        "Heiti SC",
+        "STHeiti",
+        "Songti SC",
+        "Arial Unicode MS",
+        "SimHei",
+        "Microsoft YaHei",
+        "Noto Sans CJK SC",
+        "Source Han Sans SC",
+        "WenQuanYi Zen Hei",
+        "DejaVu Sans",
+    ]
+    available = {font.name for font in font_manager.fontManager.ttflist}
+    picked = [name for name in candidates if name in available]
+    if not picked:
+        picked = ["DejaVu Sans"]
+        console.print("[yellow]⚠️ 未检测到可用中文字体，图表中文可能仍显示异常。[/yellow]")
+
+    plt.rcParams["font.family"] = "sans-serif"
+    plt.rcParams["font.sans-serif"] = picked
+    plt.rcParams["axes.unicode_minus"] = False
+    _FONT_CONFIGURED = True
+
+
+_configure_chinese_font()
 plt.rcParams["axes.unicode_minus"] = False
 
 
@@ -54,6 +83,7 @@ def build_total_progress() -> Progress:
 
 
 def plot_stock_chart(symbol: str, result: dict) -> None:
+    _configure_chinese_font()
     df = result["df"].copy().tail(CHART_LOOKBACK)
 
     apds = []
@@ -199,11 +229,14 @@ def show_candidate_table(results: list[dict], title: str = "今日候选池") ->
     table.add_column("名称", style="bold cyan", no_wrap=True)
     table.add_column("现价", justify="right", no_wrap=True)
     table.add_column("综合分", justify="right", no_wrap=True)
+    table.add_column("进场分", justify="right", no_wrap=True)
     table.add_column("短线", justify="center", no_wrap=True)
     table.add_column("长期", justify="center", no_wrap=True)
     table.add_column("事件分", justify="right", no_wrap=True)
+    table.add_column("弱市形态", no_wrap=True)
     table.add_column("买点", no_wrap=True)
     table.add_column("RR", justify="right", no_wrap=True)
+    table.add_column("建议仓位", justify="right", no_wrap=True)
     table.add_column("候选标签", overflow="fold")
 
     for r in results:
@@ -213,11 +246,14 @@ def show_candidate_table(results: list[dict], title: str = "今日候选池") ->
             _display_text(r["名称"]),
             _display_text(format_number(r["现价"])),
             _display_text(format_number(r["综合得分"])),
+            _display_text(format_number(r.get("进场时机分", 0))),
             f"[{_score_style(r['短线评分'])}]{r['短线评分']:+.0f}[/{_score_style(r['短线评分'])}]",
             f"[{_score_style(r['长期评分'])}]{r['长期评分']:+.0f}[/{_score_style(r['长期评分'])}]",
             _display_text(format_number(r.get("综合事件分", 0))),
+            _display_text(r.get("弱市形态", "无")),
             _display_text(r["短线买点区间"]),
             _display_text(format_number(r["风险收益比"])),
+            _display_text(r.get("建议仓位", "-")),
             _display_text(r["候选标签"]),
         )
 
@@ -228,6 +264,10 @@ def show_detail_panels(results: list[dict], top_n: int = 5) -> None:
     for r in results[:top_n]:
         content = (
             f"[bold]现价 / K线基准价：[/bold]{r['现价']} / {r.get('K线收盘价', r['现价'])}（{r.get('实时价来源', '未知')}）\n"
+            f"[bold]K线获取方式：[/bold]{r.get('K线获取方式', '未知')}\n"
+            f"[bold]市场状态 / 进场分：[/bold]{r.get('市场状态', '未知')} / {r.get('进场时机分', 0)}\n"
+            f"[bold]弱市形态：[/bold]{r.get('弱市形态', '无')}\n"
+            f"[bold]建议仓位 / 金额：[/bold]{r.get('建议仓位', '-')} / {r.get('建议买入金额', '-')}\n"
             f"[bold]短线信号：[/bold]{r['短线信号']} / {r['短线建议']}\n"
             f"[bold]长期信号：[/bold]{r['长期信号']} / {r['长期建议']}\n"
             f"[bold]综合建议：[/bold]{r['综合建议']}（{r['综合风格']}）\n\n"
@@ -250,6 +290,35 @@ def show_detail_panels(results: list[dict], top_n: int = 5) -> None:
             f"[bold]量价预警：[/bold]{r['预警信号']}"
         )
         console.print(Panel(content, title=f"{r['名称']} | 短线{r['短线评分']} / 长期{r['长期评分']}"))
+
+
+def show_holdings_table(results: list[dict], title: str = "当前持仓管理") -> None:
+    table = Table(title=title, box=box.HEAVY_HEAD, show_lines=False, pad_edge=False, expand=True)
+    table.add_column("名称", style="bold cyan", no_wrap=True)
+    table.add_column("持股数", justify="right", no_wrap=True)
+    table.add_column("成本价", justify="right", no_wrap=True)
+    table.add_column("现价", justify="right", no_wrap=True)
+    table.add_column("浮盈亏%", justify="right", no_wrap=True)
+    table.add_column("今天操作", no_wrap=True)
+    table.add_column("明天计划", no_wrap=True)
+    table.add_column("止损/止盈", no_wrap=True)
+    table.add_column("判断依据", overflow="fold")
+
+    for r in results:
+        pnl_style = "green" if float(r.get("浮盈亏%", 0) or 0) >= 0 else "red"
+        table.add_row(
+            _display_text(r["名称"]),
+            _display_text(format_number(r["持股数"])),
+            _display_text(format_number(r["成本价"])),
+            _display_text(format_number(r["现价"])),
+            f"[{pnl_style}]{r['浮盈亏%']}[/{pnl_style}]",
+            _display_text(r["今天操作"]),
+            _display_text(r["明天计划"]),
+            f"{r['参考止损']} / {r['参考止盈']}",
+            _display_text(r["判断依据"]),
+        )
+
+    console.print(table)
 
 
 def show_deepseek_reviews(results: list[dict], top_n: int, model: str, progress: Progress | None = None, task_id=None) -> None:

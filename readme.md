@@ -123,6 +123,23 @@ python3 diagnose.py --scope market --mode buy --market-prelimit 200 --no-plot
 - 目标不是扫满 200 个代码就停
 - 而是尽量拿满 200 只有效分析结果再停止
 
+如果你想把本次筛出的“可买”股票直接追加到自选列表：
+
+```bash
+python3 diagnose.py --scope market --mode buy --append-buy-watchlist
+```
+
+如果你想把本次筛出的“可观察”股票也追加到自选列表：
+
+```bash
+python3 diagnose.py --scope market --mode buy --append-observe-watchlist
+```
+
+程序会自动更新 [config.py](/Users/yaodongdong/WorkPlace/test/stooks/config.py) 里的：
+
+- `STOCK_MAP`
+- `WATCHLIST`
+
 ### 4.6 用 DeepSeek 对候选股做二次复核
 
 先设置环境变量：
@@ -163,6 +180,72 @@ python3 diagnose.py --scope market --mode buy --no-plot
 - `--no-deepseek-review`：关闭 DeepSeek 二次复核
 - `--deepseek-top-n`：复核前几只候选股票
 - `--deepseek-model`：临时指定模型
+
+### 4.7 运行过去一个月的无未来函数回测
+
+回测规则：
+
+- 买点按信号日收盘价
+- 卖点按卖出信号触发后的次日开盘价
+- 当天只使用当天及之前的数据，不引入未来数据
+
+回测自选池，三种模式都跑：
+
+```bash
+python3 diagnose.py --backtest --backtest-style both --backtest-days 30
+```
+
+只回测超短线双模式（强势突破 + 低吸反转）：
+
+```bash
+python3 diagnose.py --backtest --backtest-style short --backtest-days 30
+```
+
+只回测趋势波段：
+
+```bash
+python3 diagnose.py --backtest --backtest-style long --backtest-days 30
+```
+
+只回测超短突破：
+
+```bash
+python3 diagnose.py --backtest --backtest-style short_breakout --backtest-days 30
+```
+
+只回测超短低吸：
+
+```bash
+python3 diagnose.py --backtest --backtest-style short_dip --backtest-days 30
+```
+
+只回测趋势波段独立模式：
+
+```bash
+python3 diagnose.py --backtest --backtest-style trend --backtest-days 30
+```
+
+回测输出现在还会额外显示：
+
+- 策略账户汇总
+- 基准指数对比（默认 `沪深300`）
+- 最大回撤
+- 个股策略明细
+- 交易明细
+- 截止回测日仍持仓
+
+你可以在 [config.py](/Users/yaodongdong/WorkPlace/test/stooks/config.py) 调这些回测参数：
+
+- `BACKTEST_SHORT_MIN_SHORT_SCORE`
+- `BACKTEST_SHORT_MIN_ENTRY_SCORE`
+- `BACKTEST_SHORT_MIN_RR`
+- `BACKTEST_LONG_MIN_LONG_SCORE`
+- `BACKTEST_LONG_MIN_SHORT_SCORE`
+- `BACKTEST_LONG_MIN_ENTRY_SCORE`
+- `BACKTEST_LONG_MAX_RSI`
+- `BACKTEST_LONG_MAX_RET10`
+- `BACKTEST_BENCHMARK_SYMBOL`
+- `BACKTEST_BENCHMARK_NAME`
 
 ## 5. 运行后会发生什么
 
@@ -241,6 +324,11 @@ pip install matplotlib mplfinance
 ```
 
 如果是在服务器或无图形环境运行，终端分析通常还能正常输出，但保存图表可能受环境影响。
+
+### 7.5 图表中文显示成方块
+
+程序现在会自动尝试选择系统里可用的中文字体。  
+如果仍然显示异常，通常是你的系统环境里缺少常见中文字体，可以安装一套中文字体后再重新运行。
 
 ### 8.5 市场扫描太慢
 

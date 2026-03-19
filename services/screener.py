@@ -70,6 +70,7 @@ def build_candidate_pool(results: List[Dict]) -> List[Dict]:
     pool.sort(
         key=lambda x: (
             1 if x["候选类型"] == "可买" else 0,
+            x.get("进场时机分", 0),
             x.get("综合事件分", 0),
             x["综合得分"],
             x["短线评分"],

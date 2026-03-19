@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import datetime as dt
 import io
+import json
 import os
 import signal
 import time
@@ -45,12 +46,24 @@ EVENT_CACHE_DIR = os.path.join(CACHE_DIR, "events")
 os.makedirs(EVENT_CACHE_DIR, exist_ok=True)
 
 
+def _yesterday_date() -> dt.date:
+    return (dt.datetime.now() - dt.timedelta(days=1)).date()
+
+
 def _cache_path(symbol: str) -> str:
     return os.path.join(EVENT_CACHE_DIR, f"{symbol}_news.csv")
 
 
 def _notice_cache_path(symbol: str) -> str:
     return os.path.join(EVENT_CACHE_DIR, f"{symbol}_notice.csv")
+
+
+def _news_meta_path(symbol: str) -> str:
+    return os.path.join(EVENT_CACHE_DIR, f"{symbol}_news.meta")
+
+
+def _notice_meta_path(symbol: str) -> str:
+    return os.path.join(EVENT_CACHE_DIR, f"{symbol}_notice.meta")
 
 
 def _is_cache_fresh(path: str) -> bool:
@@ -131,6 +144,33 @@ def _filter_recent_items(items: List[Dict], lookback_days: int) -> List[Dict]:
     return kept + undated
 
 
+def _latest_publish_date(items: List[Dict]) -> dt.date | None:
+    latest = None
+    for item in items:
+        publish_time = _normalize_time_to_datetime(item.get("publish_time", ""))
+        if publish_time is None:
+            continue
+        publish_date = publish_time.date()
+        if latest is None or publish_date > latest:
+            latest = publish_date
+    return latest
+
+
+def _publish_date_range(items: List[Dict]) -> tuple[dt.date | None, dt.date | None]:
+    earliest = None
+    latest = None
+    for item in items:
+        publish_time = _normalize_time_to_datetime(item.get("publish_time", ""))
+        if publish_time is None:
+            continue
+        publish_date = publish_time.date()
+        if earliest is None or publish_date < earliest:
+            earliest = publish_date
+        if latest is None or publish_date > latest:
+            latest = publish_date
+    return earliest, latest
+
+
 def _load_cache(symbol: str) -> List[Dict]:
     path = _cache_path(symbol)
     if not _is_cache_fresh(path):
@@ -141,6 +181,82 @@ def _load_cache(symbol: str) -> List[Dict]:
         return _filter_recent_items(items, EVENT_HISTORY_LOOKBACK_DAYS)
     except Exception:
         return []
+
+
+def _load_cache_any(symbol: str) -> List[Dict]:
+    path = _cache_path(symbol)
+    if not os.path.exists(path):
+        return []
+    try:
+        df = pd.read_csv(path)
+        items = _normalize_news_df(df).to_dict("records")
+        return _filter_recent_items(items, EVENT_HISTORY_LOOKBACK_DAYS)
+    except Exception:
+        return []
+
+
+def _parse_meta_date(value) -> dt.date | None:
+    text = str(value or "").strip()
+    if not text:
+        return None
+    try:
+        return dt.datetime.strptime(text, "%Y-%m-%d").date()
+    except Exception:
+        return None
+
+
+def _load_cache_coverage(path: str) -> tuple[dt.date | None, dt.date | None]:
+    if not os.path.exists(path):
+        return None, None
+    try:
+        text = open(path, "r", encoding="utf-8").read().strip()
+        if not text:
+            return None, None
+        if text.startswith("{"):
+            payload = json.loads(text)
+            return (
+                _parse_meta_date(payload.get("start_date")),
+                _parse_meta_date(payload.get("end_date")),
+            )
+        legacy_end = _parse_meta_date(text)
+        return None, legacy_end
+    except Exception:
+        return None, None
+
+
+def _save_cache_coverage(path: str, start_date: dt.date | None, end_date: dt.date | None) -> None:
+    try:
+        with open(path, "w", encoding="utf-8") as f:
+            json.dump(
+                {
+                    "start_date": start_date.strftime("%Y-%m-%d") if start_date else "",
+                    "end_date": end_date.strftime("%Y-%m-%d") if end_date else "",
+                },
+                f,
+                ensure_ascii=False,
+            )
+    except Exception:
+        pass
+
+
+def _cache_coverage(symbol: str, kind: str) -> tuple[dt.date | None, dt.date | None]:
+    meta_path = _news_meta_path(symbol) if kind == "news" else _notice_meta_path(symbol)
+    start_date, end_date = _load_cache_coverage(meta_path)
+    if start_date is not None or end_date is not None:
+        return start_date, end_date
+
+    cache_path = _cache_path(symbol) if kind == "news" else _notice_cache_path(symbol)
+    if os.path.exists(cache_path):
+        try:
+            cache_mtime = dt.datetime.fromtimestamp(os.path.getmtime(cache_path)).date()
+            today = dt.datetime.now().date()
+            if cache_mtime >= today:
+                items = _load_cache_any(symbol) if kind == "news" else _load_notice_cache_any(symbol)
+                inferred_start, inferred_end = _publish_date_range(items)
+                return inferred_start, inferred_end or _yesterday_date()
+        except Exception:
+            return None, None
+    return None, None
 
 
 def _load_notice_cache(symbol: str) -> List[Dict]:
@@ -170,7 +286,10 @@ def _load_notice_cache_any(symbol: str) -> List[Dict]:
 def _save_cache(symbol: str, items: List[Dict]) -> None:
     try:
         df = pd.DataFrame(items)
-        _normalize_news_df(df).to_csv(_cache_path(symbol), index=False, encoding="utf-8-sig")
+        normalized = _normalize_news_df(df)
+        normalized.to_csv(_cache_path(symbol), index=False, encoding="utf-8-sig")
+        start_date, _ = _publish_date_range(normalized.to_dict("records"))
+        _save_cache_coverage(_news_meta_path(symbol), start_date, _yesterday_date())
     except Exception:
         pass
 
@@ -178,9 +297,31 @@ def _save_cache(symbol: str, items: List[Dict]) -> None:
 def _save_notice_cache(symbol: str, items: List[Dict]) -> None:
     try:
         df = pd.DataFrame(items)
-        _normalize_notice_df(df).to_csv(_notice_cache_path(symbol), index=False, encoding="utf-8-sig")
+        normalized = _normalize_notice_df(df)
+        normalized.to_csv(_notice_cache_path(symbol), index=False, encoding="utf-8-sig")
+        start_date, _ = _publish_date_range(normalized.to_dict("records"))
+        _save_cache_coverage(_notice_meta_path(symbol), start_date, _yesterday_date())
     except Exception:
         pass
+
+
+def _mark_cache_covered(symbol: str, kind: str, items: List[Dict], end_date: dt.date | None = None) -> None:
+    start_date, latest_item_date = _publish_date_range(items)
+    if end_date is None:
+        end_date = latest_item_date or _yesterday_date()
+    meta_path = _news_meta_path(symbol) if kind == "news" else _notice_meta_path(symbol)
+    _save_cache_coverage(meta_path, start_date, end_date)
+
+
+def _merge_news_items(base_items: List[Dict], new_items: List[Dict]) -> List[Dict]:
+    merged = pd.DataFrame([*base_items, *new_items])
+    if merged.empty:
+        return []
+    merged = _normalize_news_df(merged)
+    items = merged.to_dict("records")
+    items = _filter_recent_items(items, EVENT_HISTORY_LOOKBACK_DAYS)
+    items = _sort_items_by_publish_time(items)
+    return items[: max(EVENT_NEWS_LIMIT * 4, EVENT_NEWS_LIMIT)]
 
 
 def _call_akshare_silently(func, *args, **kwargs):
@@ -206,10 +347,12 @@ def _call_akshare_silently(func, *args, **kwargs):
         return func(*args, **kwargs)
 
 
-def get_recent_stock_events(symbol: str) -> List[Dict]:
+def get_recent_stock_events(symbol: str, cache_only: bool = False) -> List[Dict]:
     cached = _load_cache(symbol)
     if cached:
         return cached
+    if cache_only:
+        return _load_cache_any(symbol)
 
     if not HAS_AK:
         return []
@@ -220,9 +363,33 @@ def get_recent_stock_events(symbol: str) -> List[Dict]:
         items = _filter_recent_items(items, EVENT_HISTORY_LOOKBACK_DAYS)
         if items:
             _save_cache(symbol, items)
+        else:
+            _mark_cache_covered(symbol, "news", [], _yesterday_date())
         return items
     except Exception:
         return []
+
+
+def get_recent_stock_events_incremental(symbol: str) -> List[Dict]:
+    stale_items = _load_cache_any(symbol)
+    _, covered_end = _cache_coverage(symbol, "news")
+    if covered_end is not None and covered_end >= _yesterday_date():
+        return stale_items
+
+    if not HAS_AK:
+        return stale_items
+
+    try:
+        df = _call_akshare_silently(ak.stock_news_em, symbol=symbol)
+        fresh_items = _normalize_news_df(df).to_dict("records")
+        merged_items = _merge_news_items(stale_items, fresh_items)
+        if merged_items:
+            _save_cache(symbol, merged_items)
+            return merged_items
+        _mark_cache_covered(symbol, "news", stale_items, _yesterday_date())
+        return stale_items
+    except Exception:
+        return stale_items
 
 
 def _normalize_notice_df(df: pd.DataFrame) -> pd.DataFrame:
@@ -285,7 +452,7 @@ def _merge_notice_items(base_items: List[Dict], new_items: List[Dict]) -> List[D
     return items[:EVENT_NOTICE_MAX_ITEMS]
 
 
-def _fetch_notice_by_dates(symbol: str, days: int) -> List[Dict]:
+def _fetch_notice_by_dates(symbol: str, days: int, start_offset: int = 0) -> List[Dict]:
     categories = list(EVENT_NOTICE_CATEGORIES or ["全部"])
     records: List[Dict] = []
     empty_streak = 0
@@ -294,7 +461,7 @@ def _fetch_notice_by_dates(symbol: str, days: int) -> List[Dict]:
     if func is None:
         return []
 
-    for delta in range(days):
+    for delta in range(start_offset, start_offset + days):
         if EVENT_NOTICE_TOTAL_TIMEOUT_SECONDS > 0 and (time.time() - started_at) >= EVENT_NOTICE_TOTAL_TIMEOUT_SECONDS:
             break
         target_date = (dt.datetime.now() - dt.timedelta(days=delta)).strftime("%Y%m%d")
@@ -355,10 +522,12 @@ def _fetch_notice_by_dates(symbol: str, days: int) -> List[Dict]:
     return _sort_items_by_publish_time(items)[:EVENT_NOTICE_MAX_ITEMS]
 
 
-def get_recent_stock_notices(symbol: str) -> List[Dict]:
+def get_recent_stock_notices(symbol: str, cache_only: bool = False) -> List[Dict]:
     cached = _load_notice_cache(symbol)
     if cached:
         return cached
+    if cache_only:
+        return _load_notice_cache_any(symbol)
 
     if not HAS_AK:
         return []
@@ -371,6 +540,38 @@ def get_recent_stock_notices(symbol: str) -> List[Dict]:
         if merged_items:
             _save_notice_cache(symbol, merged_items)
             return merged_items
+        _mark_cache_covered(symbol, "notice", stale_items, _yesterday_date())
         return stale_items
     except Exception:
         return []
+
+
+def get_recent_stock_notices_incremental(symbol: str) -> List[Dict]:
+    stale_items = _load_notice_cache_any(symbol)
+    yesterday = _yesterday_date()
+    _, covered_end = _cache_coverage(symbol, "notice")
+    if covered_end is not None and covered_end >= yesterday:
+        return stale_items
+
+    if not HAS_AK:
+        return stale_items
+
+    try:
+        latest_cached = _latest_publish_date(stale_items)
+        if latest_cached is None:
+            refresh_days = min(EVENT_NOTICE_BOOTSTRAP_DAYS, EVENT_NOTICE_LOOKBACK_DAYS)
+            fresh_items = _fetch_notice_by_dates(symbol, days=refresh_days, start_offset=1)
+        else:
+            missing_days = max((yesterday - latest_cached).days, 0)
+            if missing_days <= 0:
+                _mark_cache_covered(symbol, "notice", stale_items, yesterday)
+                return stale_items
+            fresh_items = _fetch_notice_by_dates(symbol, days=missing_days, start_offset=1)
+        merged_items = _merge_notice_items(stale_items, fresh_items)
+        if merged_items:
+            _save_notice_cache(symbol, merged_items)
+            return merged_items
+        _mark_cache_covered(symbol, "notice", stale_items, yesterday)
+        return stale_items
+    except Exception:
+        return stale_items

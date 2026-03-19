@@ -97,6 +97,50 @@ def add_technicals(df: pd.DataFrame) -> pd.DataFrame:
     return df
 
 
+def finalize_technical_rows(df: pd.DataFrame) -> pd.DataFrame:
+    """
+    仅按分析链路真正需要的关键指标列过滤 NaN，避免因为三方库附带的冗余列
+    出现空值而把大量本来可用的样本误删。
+    """
+
+    if df is None or df.empty:
+        return df
+
+    required_cols = [
+        "open",
+        "high",
+        "low",
+        "close",
+        "volume",
+        "MA5",
+        "MA10",
+        "MA20",
+        "MA60",
+        "MA120",
+        "MACD",
+        "MACD_SIGNAL",
+        "MACD_HIST",
+        "K",
+        "D",
+        "J",
+        "RSI14",
+        "BOLL_UP",
+        "BOLL_MID",
+        "BOLL_LOW",
+        "ATR14",
+        "ADX",
+        "VMA20",
+        "HHV20",
+        "LLV20",
+        "RET10",
+        "RET20",
+    ]
+    usable_cols = [col for col in required_cols if col in df.columns]
+    if not usable_cols:
+        return df.dropna().copy()
+    return df.dropna(subset=usable_cols).copy()
+
+
 def _normalize_macd_columns(df: pd.DataFrame) -> None:
     macd_col = _find_macd_main_col(df)
     signal_col = _find_macd_signal_col(df)

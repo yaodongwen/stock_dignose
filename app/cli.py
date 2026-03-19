@@ -51,6 +51,33 @@ def parse_args() -> argparse.Namespace:
         action="store_true",
         help="强制全量刷新K线历史数据，不使用本地K线缓存",
     )
+    parser.add_argument(
+        "--append-buy-watchlist",
+        action="store_true",
+        help="将本次筛出的‘可买’股票追加写入 config.py 的自选股列表",
+    )
+    parser.add_argument(
+        "--append-observe-watchlist",
+        action="store_true",
+        help="将本次筛出的‘可观察’股票追加写入 config.py 的自选股列表",
+    )
+    parser.add_argument(
+        "--backtest",
+        action="store_true",
+        help="运行过去一段时间的无未来函数回测",
+    )
+    parser.add_argument(
+        "--backtest-days",
+        type=int,
+        default=30,
+        help="回测天数，默认过去30个自然日",
+    )
+    parser.add_argument(
+        "--backtest-style",
+        choices=["short", "long", "both", "short_breakout", "short_dip", "trend"],
+        default="both",
+        help="回测策略：short=超短线双模式，long=趋势模式，both=三种模式都跑",
+    )
     deepseek_group = parser.add_mutually_exclusive_group()
     deepseek_group.add_argument(
         "--deepseek-review",
